@@ -3,6 +3,28 @@
 #include <string.h>
 #include <limits.h>
 
+#if LUA_VERSION_NUM >= 502
+#define xlua_rawlen lua_rawlen
+#else
+#define xlua_rawlen lua_objlen
+#endif
+
+#if LUA_VERSION_NUM < 503
+static int xlua_isinteger(lua_State* L, int idx)
+{
+	if (lua_type(L, idx) != LUA_TNUMBER) return 0;
+	lua_Number n = lua_tonumber(L, idx);
+	lua_Integer i = (lua_Integer)n;
+	return (lua_Number)i == n;
+}
+#define XLUA_MAX_RAWI INT_MAX
+#define xlua_rawi(n) ((int)(n))
+#else
+#define xlua_isinteger lua_isinteger
+#define XLUA_MAX_RAWI LUA_MAXINTEGER
+#define xlua_rawi(n) (n)
+#endif
+
 
 static int xlua_clamp_capacity(lua_State* L, int arg, lua_Integer n)
 {
@@ -47,12 +69,15 @@ static int xlua_table_clear(lua_State* L) {
 	/* 内核直接重置数组段和 hash 段，保留容量；遍历该表的 next/pairs 不能跨越 clear 继续 */
 	lua_rawclear(L, 1);
 #else
-	lua_Integer n = (lua_Integer)lua_rawlen(L, 1);
+	size_t size = xlua_rawlen(L, 1);
+	if (size > (size_t)XLUA_MAX_RAWI)
+		return luaL_error(L, "table length too large");
+	lua_Integer n = (lua_Integer)size;
 	// 数组段
 	for (lua_Integer i = n; i >= 1; i--)
 	{
 		lua_pushnil(L);
-		lua_rawseti(L, 1, i);
+		lua_rawseti(L, 1, xlua_rawi(i));
 	}
 	// Hash段
 	lua_pushnil(L);
@@ -150,9 +175,13 @@ static int xlua_table_indexof(lua_State* L) {
 	luaL_checktype(L, 1, LUA_TTABLE);
 	luaL_checkany(L, 2);
 
-	lua_Integer n = (lua_Integer)lua_rawlen(L, 1);
+	size_t size = xlua_rawlen(L, 1);
+	if (size > (size_t)XLUA_MAX_RAWI)
+		return luaL_error(L, "table length too large");
+
+	lua_Integer n = (lua_Integer)size;
 	for (lua_Integer i = 1; i <= n; i++) {
-		lua_rawgeti(L, 1, i);
+		lua_rawgeti(L, 1, xlua_rawi(i));
 		if (lua_rawequal(L, -1, 2)) {  /* 跳过 __eq */
 			lua_pushinteger(L, i);
 			return 1;
@@ -169,7 +198,7 @@ static int xlua_table_isarray(lua_State* L) {
 	lua_Integer max_idx = 0;
 	lua_pushnil(L);
 	while (lua_next(L, 1) != 0) {
-		if (!lua_isinteger(L, -2)) {     /* 非数字 key 直接出局 */
+		if (!xlua_isinteger(L, -2)) {     /* 非数字 key 直接出局 */
 			lua_pop(L, 2);
 			lua_pushboolean(L, 0);
 			return 1;
@@ -198,7 +227,7 @@ static int xlua_table_ismap(lua_State* L) {
 	lua_pushnil(L);
 	while (lua_next(L, 1) != 0) {
 		has_any = 1;
-		if (!lua_isinteger(L, -2)) {     /* 非数字 key → 立刻判 map */
+		if (!xlua_isinteger(L, -2)) {     /* 非数字 key → 立刻判 map */
 			lua_pop(L, 2);
 			lua_pushboolean(L, 1);
 			return 1;

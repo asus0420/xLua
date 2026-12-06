@@ -19,6 +19,38 @@ static int fmt_isdigit(char c)
     return c >= '0' && c <= '9';
 }
 
+#if LUA_VERSION_NUM >= 502
+static void fmt_tolstring(lua_State* L, int idx)
+{
+    luaL_tolstring(L, idx, NULL);
+}
+#else
+static void fmt_tolstring(lua_State* L, int idx)
+{
+    if (luaL_callmeta(L, idx, "__tostring")) {
+        if (!lua_isstring(L, -1))
+            luaL_error(L, "'__tostring' must return a string");
+        return;
+    }
+    switch (lua_type(L, idx)) {
+        case LUA_TNUMBER:
+        case LUA_TSTRING:
+            lua_pushvalue(L, idx);
+            lua_tolstring(L, -1, NULL);
+            break;
+        case LUA_TBOOLEAN:
+            lua_pushstring(L, lua_toboolean(L, idx) ? "true" : "false");
+            break;
+        case LUA_TNIL:
+            lua_pushliteral(L, "nil");
+            break;
+        default:
+            lua_pushfstring(L, "%s: %p", luaL_typename(L, idx), lua_topointer(L, idx));
+            break;
+    }
+}
+#endif
+
 static const char* fmt_parse_item(const char* p, const char* end,
     int* index, const char** spec, size_t* speclen)
 {
@@ -89,7 +121,7 @@ static int xlua_str_format(lua_State* L)
                     luaL_addvalue(&b);
                 }
                 else if (!lua_isnil(L, arg + 2)) {
-                    luaL_tolstring(L, arg + 2, NULL);
+                    fmt_tolstring(L, arg + 2);
                     luaL_addvalue(&b);
                 }
                 p = next;
