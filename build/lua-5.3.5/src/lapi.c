@@ -426,6 +426,26 @@ LUA_API lua_State *lua_tothread (lua_State *L, int idx) {
 }
 
 
+LUA_API lua_Unsigned lua_rawcount (lua_State *L, int idx) {
+  const TValue *o;
+  const Table *t;
+  unsigned int i;
+  unsigned int nhash;
+  lua_Unsigned count = 0;
+  lua_lock(L);
+  o = index2addr(L, idx);
+  api_check(L, ttistable(o), "table expected");
+  t = hvalue(o);
+  nhash = allocsizenode(t);
+  for (i = 0; i < t->sizearray; ++i)
+    count += !ttisnil(&t->array[i]);
+  for (i = 0; i < nhash; ++i)
+    count += !ttisnil(gval(gnode(t, i)));
+  lua_unlock(L);
+  return count;
+}
+
+
 LUA_API const void *lua_topointer (lua_State *L, int idx) {
   StkId o = index2addr(L, idx);
   switch (ttype(o)) {
@@ -839,6 +859,37 @@ LUA_API void lua_rawsetp (lua_State *L, int idx, const void *p) {
   setobj2t(L, slot, L->top - 1);
   luaC_barrierback(L, hvalue(o), L->top - 1);
   L->top--;
+  lua_unlock(L);
+}
+
+
+/*
+** xLua: remove all entries without invoking metamethods, keeping the
+** allocated array and hash parts. Node keys and chains are reset too, so
+** refilling with different keys does not trigger an early rehash. Traversal
+** (next/pairs) of the same table cannot continue after this call.
+*/
+LUA_API void lua_rawclear (lua_State *L, int idx) {
+  const TValue *o;
+  Table *t;
+  unsigned int i;
+  unsigned int nhash;
+  lua_lock(L);
+  o = index2addr(L, idx);
+  api_check(L, ttistable(o), "table expected");
+  t = hvalue(o);
+  nhash = allocsizenode(t);
+  for (i = 0; i < t->sizearray; ++i)
+    setnilvalue(&t->array[i]);
+  for (i = 0; i < nhash; ++i) {
+    Node *n = gnode(t, i);
+    gnext(n) = 0;
+    setnilvalue(wgkey(n));
+    setnilvalue(gval(n));
+  }
+  if (!isdummy(t))
+    t->lastfree = gnode(t, nhash);  /* all positions are free */
+  invalidateTMcache(t);
   lua_unlock(L);
 }
 

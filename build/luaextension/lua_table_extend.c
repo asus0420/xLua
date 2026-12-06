@@ -3,27 +3,6 @@
 #include <string.h>
 #include <limits.h>
 
-#if LUA_VERSION_NUM >= 502
-#define xlua_rawlen lua_rawlen
-#else
-#define xlua_rawlen lua_objlen
-#endif
-
-
-#if LUA_VERSION_NUM < 503
-static int xlua_isinteger(lua_State* L, int idx)
-{
-	if (lua_type(L, idx) != LUA_TNUMBER) return 0;
-	lua_Number n = lua_tonumber(L, idx);
-	lua_Integer i = (lua_Integer)n;
-	return (lua_Number)i == n;
-}
-#define XLUA_MAX_RAWI INT_MAX
-#else
-#define xlua_isinteger lua_isinteger
-#define XLUA_MAX_RAWI LUA_MAXINTEGER
-#endif
-
 
 static int xlua_clamp_capacity(lua_State* L, int arg, lua_Integer n)
 {
@@ -62,29 +41,31 @@ static int xlua_table_create(lua_State* L) {
 	return 1;
 }
 
-//static int xlua_table_clear(lua_State* L) {
-//	luaL_checktype(L, 1, LUA_TTABLE);
-//	size_t size = xlua_rawlen(L, 1);
-//	if (size > (size_t)XLUA_MAX_RAWI)
-//		return luaL_error(L, "table length too large");
-//	lua_Integer n = (lua_Integer)size;
-//	// 数组段
-//	for (lua_Integer i = n; i >= 1; i--)
-//	{
-//		lua_pushnil(L);
-//		lua_rawseti(L, 1, i);
-//	}
-//	// Hash段
-//	lua_pushnil(L);
-//	while (lua_next(L, 1) != 0)
-//	{
-//		lua_pop(L, 1);			   /* 弹 value */
-//		lua_pushvalue(L, -1);      /* 复制 key 用于 rawset */
-//		lua_pushnil(L);
-//		lua_rawset(L, 1);          /* t[key]=nil，留下原 key 供 next */
-//	}
-//	return 0;
-//}
+static int xlua_table_clear(lua_State* L) {
+	luaL_checktype(L, 1, LUA_TTABLE);
+#if defined(XLUA_HAS_RAWCLEAR)
+	/* 内核直接重置数组段和 hash 段，保留容量；遍历该表的 next/pairs 不能跨越 clear 继续 */
+	lua_rawclear(L, 1);
+#else
+	lua_Integer n = (lua_Integer)lua_rawlen(L, 1);
+	// 数组段
+	for (lua_Integer i = n; i >= 1; i--)
+	{
+		lua_pushnil(L);
+		lua_rawseti(L, 1, i);
+	}
+	// Hash段
+	lua_pushnil(L);
+	while (lua_next(L, 1) != 0)
+	{
+		lua_pop(L, 1);			   /* 弹 value */
+		lua_pushvalue(L, -1);      /* 复制 key 用于 rawset */
+		lua_pushnil(L);
+		lua_rawset(L, 1);          /* t[key]=nil，留下原 key 供 next */
+	}
+#endif
+	return 0;
+}
 
 //static int xlua_table_empty(lua_State* L) {
 //	luaL_checktype(L, 1, LUA_TTABLE);
@@ -96,7 +77,17 @@ static int xlua_table_create(lua_State* L) {
 //}
 
 static int xlua_table_size(lua_State* L) {
+	if (lua_isnil(L, 1)) {
+		lua_pushinteger(L, 0);
+		return 1;
+	}
 	luaL_checktype(L, 1, LUA_TTABLE);
+#if defined(XLUA_HAS_RAWCOUNT)
+	lua_Unsigned count = lua_rawcount(L, 1);
+	if (count > (lua_Unsigned)LUA_MAXINTEGER)
+		return luaL_error(L, "table too large");
+	lua_pushinteger(L, (lua_Integer)count);
+#else
 	lua_Integer count = 0;
 	lua_pushnil(L);
 	while (lua_next(L, 1) != 0)
@@ -105,6 +96,7 @@ static int xlua_table_size(lua_State* L) {
 		lua_pop(L, 1);
 	}
 	lua_pushinteger(L, count);
+#endif
 	return 1;
 }
 
@@ -158,11 +150,7 @@ static int xlua_table_indexof(lua_State* L) {
 	luaL_checktype(L, 1, LUA_TTABLE);
 	luaL_checkany(L, 2);
 
-	size_t size = xlua_rawlen(L, 1);
-	if (size > (size_t)XLUA_MAX_RAWI)
-		return luaL_error(L, "table length too large");
-
-	lua_Integer n = (lua_Integer)size;
+	lua_Integer n = (lua_Integer)lua_rawlen(L, 1);
 	for (lua_Integer i = 1; i <= n; i++) {
 		lua_rawgeti(L, 1, i);
 		if (lua_rawequal(L, -1, 2)) {  /* 跳过 __eq */
@@ -181,7 +169,7 @@ static int xlua_table_isarray(lua_State* L) {
 	lua_Integer max_idx = 0;
 	lua_pushnil(L);
 	while (lua_next(L, 1) != 0) {
-		if (!xlua_isinteger(L, -2)) {     /* 非数字 key 直接出局 */
+		if (!lua_isinteger(L, -2)) {     /* 非数字 key 直接出局 */
 			lua_pop(L, 2);
 			lua_pushboolean(L, 0);
 			return 1;
@@ -210,7 +198,7 @@ static int xlua_table_ismap(lua_State* L) {
 	lua_pushnil(L);
 	while (lua_next(L, 1) != 0) {
 		has_any = 1;
-		if (!xlua_isinteger(L, -2)) {     /* 非数字 key → 立刻判 map */
+		if (!lua_isinteger(L, -2)) {     /* 非数字 key → 立刻判 map */
 			lua_pop(L, 2);
 			lua_pushboolean(L, 1);
 			return 1;
@@ -255,7 +243,7 @@ static int xlua_table_contains(lua_State* L) {
 
 static const luaL_Reg xlua_table_funcs[] = {
 	{"create", xlua_table_create},		// 创建固定长度的数组
-	//{"clear", xlua_table_clear},		// 清理table，不用通过创建新表的方式 tab = {}
+	{"clear", xlua_table_clear},		// 清理table，不用通过创建新表的方式 tab = {}
 	//{"isempty", xlua_table_empty},		// 判断table 是否为空（需要验证一下二进制模式下配置表是否能正确表现） 
 	{"size", xlua_table_size},			// 获取table 长度，支持hash段
 	//{"keys", xlua_table_keys},			// 将原table的key存入新创建的table中， 类似c#字典的用法
