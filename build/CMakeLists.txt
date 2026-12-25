@@ -11,9 +11,10 @@ project(XLua)
 if ( MSVC AND NOT ( CMAKE_SYSTEM_NAME STREQUAL "WindowsStore" ) )
 	# 静态运行时：把 CMake 默认的 /MD(d) 换成 /MT(d)，避免追加导致 D9025 覆盖告警
 	# Release 也生成 PDB：/Zi 产生调试信息；/DEBUG 让链接器输出 pdb；
-	# /OPT:REF /OPT:ICF 恢复被 /DEBUG 关闭的 Release 优化
+	# /OPT:REF /OPT:ICF 恢复被 /DEBUG 关闭的 Release 优化 (liangqian /O2 7.0xlua.dll崩溃测试)
 	foreach(flag_var CMAKE_C_FLAGS_RELEASE CMAKE_CXX_FLAGS_RELEASE)
 		string(REPLACE "/MD" "/MT" ${flag_var} "${${flag_var}}")
+		string(REPLACE "/O2" "" ${flag_var} "${${flag_var}}")
 		set(${flag_var} "${${flag_var}} /Zi")
 	endforeach()
 	foreach(flag_var CMAKE_C_FLAGS_DEBUG CMAKE_CXX_FLAGS_DEBUG)
